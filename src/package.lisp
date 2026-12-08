@@ -1,5 +1,6 @@
 (defpackage #:grpc-parity
   (:use #:cl)
+  (:local-nicknames (#:ph #:parity-harness))
   (:import-from #:bordeaux-threads
                 #:make-thread
                 #:destroy-thread)
