@@ -1,5 +1,5 @@
 (defsystem "grpc-parity"
-  :version "0.2.0"
+  :version "0.2.1"
   :description "Interop canary: grpc-backend-http2 vs grpcio and grpc-go (client + Lisp serve)"
   :author "egao1980"
   :license "MIT"
@@ -13,7 +13,7 @@
                "cl-stack-ssl"
                "bordeaux-threads"
                "uiop"
-               "usocket"
+               (:version "parity-harness" "0.1.0")
                "rove")
   :properties (:cl-repo (:ci (:with ("dissect" "http2"))))
   :serial t

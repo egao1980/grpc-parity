@@ -1,163 +1,83 @@
 (in-package #:grpc-parity)
 
-(defparameter *peer-root*
-  (asdf:system-relative-pathname "grpc-parity" "peers/")
-  "Directory containing python/ and tls/.")
+;;; Peer plumbing lives in parity-harness; this file names grpc's peers.
 
-(defun %env-on-p (name)
-  (let ((v (uiop:getenv name)))
-    (and v (not (member (string-downcase v)
-                        '("" "0" "false" "no" "off")
-                        :test #'string=)))))
+(defparameter *harness* (ph:make-harness "grpc-parity")
+  "GRPC_PARITY_* overrides, peers in peers/.")
 
-(defun %env-off-p (name)
-  (member (uiop:getenv name) '("0" "false" "no" "off") :test #'string-equal))
+(defparameter *peer-root* (ph:harness-root *harness*)
+  "Directory containing python/, go/ and tls/.")
 
 (defun peers-enabled-p ()
-  (not (%env-off-p "GRPC_PARITY_PEERS")))
+  (ph:peers-enabled-p *harness*))
 
 (defun python-bin ()
-  (or (uiop:getenv "GRPC_PARITY_PYTHON")
+  "GRPC_PARITY_PYTHON, else the first python3 / python that imports grpcio."
+  (or (ph:harness-env *harness* "python")
       (loop for cmd in '("python3" "python")
-            when (zerop (nth-value 2 (uiop:run-program
-                                      (list cmd "-c" "import grpc, grpc_tools")
-                                      :ignore-error-status t
-                                      :output nil
-                                      :error-output nil)))
-              return cmd)))
+            for bin = (ph:find-program *harness* cmd)
+            when (and bin (ph:probe-command (list bin "-c" "import grpc, grpc_tools")))
+              return bin)))
 
 (defun python-available-p ()
   (and (peers-enabled-p)
        (python-bin)
-       (probe-file (merge-pathnames "python/server.py" *peer-root*))
-       (probe-file (merge-pathnames "tls/cert.pem" *peer-root*))
-       (probe-file (merge-pathnames "tls/key.pem" *peer-root*))))
+       (ph:peer-files-p *harness* "python/server.py" "tls/cert.pem" "tls/key.pem")))
 
 (defun python-client-available-p ()
   (and (python-available-p)
-       (probe-file (merge-pathnames "python/client.py" *peer-root*))))
+       (ph:peer-files-p *harness* "python/client.py")))
 
 (defun go-bin ()
-  (or (uiop:getenv "GRPC_PARITY_GO")
-      (loop for cmd in '("go")
-            when (zerop (nth-value 2 (uiop:run-program
-                                      (list cmd "version")
-                                      :ignore-error-status t
-                                      :output nil
-                                      :error-output nil)))
-              return cmd)))
+  "GRPC_PARITY_GO, else go on PATH when `go version` runs."
+  (let ((bin (ph:find-program *harness* "go")))
+    (when (and bin (or (ph:harness-env *harness* "go")
+                       (ph:probe-command (list bin "version"))))
+      bin)))
 
 (defun go-available-p ()
   (and (peers-enabled-p)
        (go-bin)
-       (probe-file (merge-pathnames "go/server.go" *peer-root*))
-       (probe-file (merge-pathnames "go/go.mod" *peer-root*))
-       (probe-file (merge-pathnames "tls/cert.pem" *peer-root*))
-       (probe-file (merge-pathnames "tls/key.pem" *peer-root*))))
+       (ph:peer-files-p *harness* "go/server.go" "go/go.mod"
+                        "tls/cert.pem" "tls/key.pem")))
 
 (defun %free-port ()
-  (let* ((sock (usocket:socket-listen "127.0.0.1" 0 :reuseaddress t))
-         (port (usocket:get-local-port sock)))
-    (usocket:socket-close sock)
-    port))
+  (ph:free-port))
 
-(defun %read-listen-line (proc &key (seconds 15))
-  "Wait until PROC prints a line containing LISTEN.
-
-Drain stdout and stderr so a full pipe cannot stall the child. Return
-(values line log). LINE is NIL on timeout or early exit; LOG is the text
-seen so far."
-  (let ((out (uiop:process-info-output proc))
-        (err (ignore-errors (uiop:process-info-error-output proc)))
-        (deadline (+ (get-internal-real-time)
-                     (* seconds internal-time-units-per-second)))
-        (lines nil))
-    (labels ((log-text ()
-               (format nil "~{~A~%~}" (nreverse lines)))
-             (drain (stream)
-               (when (and stream (listen stream))
-                 (let ((line (read-line stream nil nil)))
-                   (when line
-                     (push line lines)
-                     (when (search "LISTEN" line)
-                       (return-from %read-listen-line
-                         (values line (log-text)))))))))
-      (loop
-        (when (> (get-internal-real-time) deadline)
-          (return (values nil (log-text))))
-        (drain out)
-        (drain err)
-        (unless (uiop:process-alive-p proc)
-          (return (values nil (log-text))))
-        (sleep 0.05)))))
+(defun %native (relative)
+  (uiop:native-namestring (ph:peer-file *harness* relative)))
 
 (defun start-grpcio-server (&key (port (%free-port)))
-  (let* ((script (merge-pathnames "python/server.py" *peer-root*))
-         (cert (merge-pathnames "tls/cert.pem" *peer-root*))
-         (key (merge-pathnames "tls/key.pem" *peer-root*))
-         (proc (uiop:launch-program
-                (list (python-bin)
-                      (uiop:native-namestring script)
-                      (princ-to-string port)
-                      (uiop:native-namestring cert)
-                      (uiop:native-namestring key))
-                :output :stream
-                :error-output :stream)))
-    (multiple-value-bind (line log)
-        (%read-listen-line proc)
-      (unless line
-        (ignore-errors (uiop:terminate-process proc :urgent t))
-        (error "grpcio server failed to start on ~A~%~A" port (or log ""))))
-    (values proc port)))
+  "→ (values peer port). Ready once the server prints LISTEN."
+  (values (ph:start-peer (list (python-bin) (%native "python/server.py")
+                               (princ-to-string port)
+                               (%native "tls/cert.pem") (%native "tls/key.pem"))
+                         :port port :ready "LISTEN" :timeout 15)
+          port))
 
-(defun stop-grpcio-server (proc)
-  (when proc
-    (ignore-errors (uiop:terminate-process proc :urgent t))
-    (ignore-errors (uiop:wait-process proc))))
+(defun stop-grpcio-server (peer)
+  (ph:stop-peer peer))
 
 (defun start-go-server (&key (port (%free-port)))
-  (let* ((script (merge-pathnames "go/server.go" *peer-root*))
-         (cert (merge-pathnames "tls/cert.pem" *peer-root*))
-         (key (merge-pathnames "tls/key.pem" *peer-root*))
-         (proc (uiop:launch-program
-                (list (go-bin) "run"
-                      (uiop:native-namestring script)
-                      (princ-to-string port)
-                      (uiop:native-namestring cert)
-                      (uiop:native-namestring key))
-                :directory (uiop:native-namestring
-                            (merge-pathnames "go/" *peer-root*))
-                :output :stream
-                ;; Read stderr too: `go run` logs there, and an unread pipe
-                ;; fills and stalls the process before LISTEN.
-                :error-output :stream)))
-    ;; Cold `go run` on macOS/Windows CI exceeds 15s.
-    (multiple-value-bind (line log)
-        (%read-listen-line proc :seconds 120)
-      (unless line
-        (ignore-errors (uiop:terminate-process proc :urgent t))
-        (error "grpc-go server failed to start on ~A~%~A" port (or log ""))))
-    (values proc port)))
+  "→ (values peer port). Cold `go run` on macOS/Windows CI exceeds 15s."
+  (values (ph:start-peer (list (go-bin) "run" (%native "go/server.go")
+                               (princ-to-string port)
+                               (%native "tls/cert.pem") (%native "tls/key.pem"))
+                         :port port :ready "LISTEN" :timeout 120
+                         :directory (%native "go/"))
+          port))
 
-(defun stop-go-server (proc)
-  (stop-grpcio-server proc))
+(defun stop-go-server (peer)
+  (stop-grpcio-server peer))
 
 (defun run-grpcio-client (port)
-  "Drive peers/python/client.py against PORT. → T on all OK."
-  (let* ((script (merge-pathnames "python/client.py" *peer-root*))
-         (cert (merge-pathnames "tls/cert.pem" *peer-root*)))
-    (multiple-value-bind (out err code)
-        (uiop:run-program
-         (list (python-bin)
-               (uiop:native-namestring script)
-               (princ-to-string port)
-               (uiop:native-namestring cert))
-         :output '(:string :stripped t)
-         :error-output '(:string :stripped t)
-         :ignore-error-status t)
+  "Drive peers/python/client.py against PORT. → T on all OK, and the output."
+  (multiple-value-bind (out err code)
+      (ph:run-peer (list (python-bin) (%native "python/client.py")
+                         (princ-to-string port) (%native "tls/cert.pem")))
+    (let ((out (string-trim '(#\Space #\Tab #\Return #\Newline) out))
+          (err (string-trim '(#\Space #\Tab #\Return #\Newline) err)))
       (values (zerop code)
-              (if (and (not (zerop code))
-                       (stringp err)
-                       (plusp (length err)))
+              (if (and (not (zerop code)) (plusp (length err)))
                   (format nil "~A~%~A" out err)
                   out)))))
