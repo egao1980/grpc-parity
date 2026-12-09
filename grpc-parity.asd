@@ -1,7 +1,7 @@
 (defsystem "grpc-parity"
   :version "0.2.1"
   :description "Interop canary: grpc-backend-http2 vs grpcio and grpc-go (client + Lisp serve)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "grpc-protocol" "0.2.0")
                (:version "grpc-backend-http2" "0.4.0")
