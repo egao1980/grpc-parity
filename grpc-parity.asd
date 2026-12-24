@@ -14,7 +14,7 @@
                "bordeaux-threads"
                "uiop"
                (:version "parity-harness" "0.1.0")
-               "rove")
+               (:version "rove" "0.15.1"))
   :properties (:cl-repo (:ci (:with ("dissect" "http2"))))
   :serial t
   :pathname "src"
@@ -27,7 +27,7 @@
   :in-order-to ((test-op (test-op "grpc-parity/tests"))))
 
 (defsystem "grpc-parity/tests"
-  :depends-on ("grpc-parity" "rove")
+  :depends-on ("grpc-parity" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
